@@ -8,7 +8,8 @@ import { fmtHMS, fmtDMS, planetPhase, elongationDeg, riseSetFromSamples, refract
 import { findPhase, findSunLongitude, findEclipseWhere, localSolarInfo, localSolarKind, lunarEclipseInfo } from './events.mjs';
 import { buildExport, toText, fileName, ROUNDING_MOON } from './snapshot-json.mjs';
 import { TEXT_STEPS, nextTextStep, clampOpacity, parsePrefs } from './ui-prefs.mjs';
-import { aboutHtml, ABOUT } from './about.mjs';
+import { aboutHtml, ABOUT, ABOUT_VERSION } from './about.mjs';
+import { createPerf } from './perf-hud.mjs';
 import { t as T, getLang, setLang, onLang, initLang, applyStatic, locale, bodyName, conName, starName } from './i18n.mjs';
 import { azimuthalGrid, equatorialGrid, eclipticLine, meridianLine } from './grids.mjs';
 import { MIN_FOV, maxFov, viewBasis, focalPx, projectDir, unprojectPx } from './projection.mjs';
@@ -1633,7 +1634,9 @@ function resize() {
 }
 addEventListener('resize', resize); resize();
 
+let perf = null;                                   // panel y banco de rendimiento: solo existe con ?perf=1 o ?bench=... en la dirección
 function frame(t) {
+  perf?.begin(t);
   const dt = last === null ? 0 : (t - (frame.t || t)) / 1000; frame.t = t;
   flowTick(Math.min(dt, 0.1) * 1000);
   if (speed) { simMs += dt * speed * 1000; if (Math.abs(speed) >= 20 || t - lastUpdate > 250) dirty = true; }
@@ -1665,8 +1668,10 @@ function frame(t) {
       if (gt !== frame.gt) { frame.gt = gt; $('gTime').textContent = gt; }
     }
   }
+  perf?.end();
   requestAnimationFrame(frame);
 }
 applyUi(); applyLang();
 requestAnimationFrame(frame);
-window.__sky = { setTrailMode, zoomBody(key) { sel = { kind: 'body', key }; refreshCard(); zoomTo(sel); }, get last() { return last; }, get paths() { return paths; }, get trails() { return trails; }, globe, goSky, newLocation, skip() { splashPoke(); }, setLang, get mode() { return appMode; }, get flowT() { return flowT; }, get track() { return track; }, get locked() { return trackLocked; }, setLandscape, get mags() { return mags; }, get land() { return land; }, view, obs, get simMs() { return simMs; }, set simMs(v) { simMs = v; dirty = true; }, set speed(v) { speed = v; }, update, get eclNow() { return eclNow; }, set danjon(v) { danjon = v; dirty = true; } };   // para pruebas automáticas
+window.__sky = { setObserver, ui, applyUi, setTrailMode, zoomBody(key) { sel = { kind: 'body', key }; refreshCard(); zoomTo(sel); }, get last() { return last; }, get paths() { return paths; }, get trails() { return trails; }, globe, goSky, newLocation, skip() { splashPoke(); }, setLang, get mode() { return appMode; }, get flowT() { return flowT; }, get track() { return track; }, get locked() { return trackLocked; }, setLandscape, get mags() { return mags; }, get land() { return land; }, view, obs, get simMs() { return simMs; }, set simMs(v) { simMs = v; dirty = true; }, set speed(v) { speed = v; }, update, get eclNow() { return eclNow; }, set danjon(v) { danjon = v; dirty = true; } };   // para pruebas automáticas
+perf = createPerf({ renderer, sky: window.__sky, version: ABOUT_VERSION });
