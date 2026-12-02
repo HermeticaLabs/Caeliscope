@@ -1,7 +1,8 @@
 // Medición de rendimiento (funciones puras, sin DOM): estadísticas de fotogramas, escenas del banco de pruebas y trayectorias
 // de cámara deterministas. El panel y el ejecutor viven en perf-hud.mjs; aquí solo hay lo que se puede probar sin navegador.
 
-export const SLOW_MS = 33.4;     // un fotograma que tarda más que esto cae por debajo de 30 fps
+export const SLOW_MS = 33.4;     // por encima de esto, peor que 30 fps. OJO: en pantallas de 60 Hz los fotogramas "a 30 fps" miden ≈ 33,2–33,4 ms y NO superan este umbral; para eso están lock30Pct y los tramos
+export const BUCKET_EDGES = [17.5, 20, 25, 34, 50];   // tramos del intervalo: ≤17,5 (60 fps) · ≤20 · ≤25 · ≤34 (bloqueado a 30 fps) · ≤50 · más
 export const LONG_MS = 50;       // bloqueo perceptible del hilo principal
 export const SCHEMA = 'caeliscope-perf/1';
 export const SANTIAGO = { lat: -33.45, lon: -70.66 };
@@ -9,6 +10,11 @@ export const SANTIAGO = { lat: -33.45, lon: -70.66 };
 export const MOON_PLANETS = ['Jupiter', 'Saturno', 'Marte', 'Urano', 'Neptuno'];
 
 const num = (x) => (Number.isFinite(x) ? x : 0);
+export function bucketPct(iv) {
+  const out = Array(BUCKET_EDGES.length + 1).fill(0);
+  for (const v of iv) { let i = 0; while (i < BUCKET_EDGES.length && v > BUCKET_EDGES[i]) i++; out[i]++; }
+  return out.map((n) => Math.round((iv.length ? (n / iv.length) * 1000 : 0)) / 10);
+}
 
 export function percentile(sorted, p) {
   if (!sorted.length) return 0;
@@ -29,6 +35,10 @@ export function summarize(intervals, cpu = []) {
     interval: { mean: r2(mean(iv)), p50: r2(p50), p95: r2(percentile(sv, 0.95)), p99: r2(percentile(sv, 0.99)), max: r2(sv[sv.length - 1] || 0) },
     cpu: { mean: r2(mean(cv)), p95: r2(percentile(sc, 0.95)), max: r2(sc[sc.length - 1] || 0) },
     slow33: iv.filter((v) => v > SLOW_MS).length, slow50: iv.filter((v) => v > LONG_MS).length,
+    // Distribución del intervalo en % de fotogramas por tramo: [≤17,5 ms, ≤20, ≤25, ≤34, ≤50, >50]. Es la lectura más fiable de la fluidez.
+    buckets: bucketPct(iv),
+    // % de fotogramas con intervalo entre 30 y 37 ms: la pantalla está "bloqueada" a 30 fps porque cada fotograma pierde un refresco.
+    lock30Pct: r2(iv.length ? (iv.filter((v) => v >= 30 && v <= 37).length / iv.length) * 100 : 0),
     // Parte del tiempo en que el código JavaScript estuvo ocupado. No es una medida de GPU: si el intervalo es largo y esta cifra es baja,
     // el límite está fuera del código de la página (GPU, composición o la frecuencia de la pantalla).
     jsBusyPct: r2(total ? (cpuTotal / total) * 100 : 0),
@@ -36,17 +46,20 @@ export function summarize(intervals, cpu = []) {
   };
 }
 
-// ?perf=1 muestra el panel. ?bench=B1..B7 | all | custom ejecuta el banco (y muestra el panel). &dur=<segundos> (1–300, por defecto 30).
+// ?perf=1 muestra el panel. ?bench=B1..B7 | all | custom | lista (B4,B5) ejecuta el banco (y muestra el panel). &dur=<segundos> (1–300, por defecto 30).
+// Los experimentos de medición (&aa=0, &scale=0.75) los lee parseExperiment, más abajo.
 export function parseParams(search) {
   const q = new URLSearchParams(search || '');
   const bench = (q.get('bench') || '').trim();
-  const ok = bench === 'all' || bench === 'custom' || SCENES.some((s) => s.id === bench);
+  const list = bench.split(',').map((x) => x.trim()).filter(Boolean);
+  const valid = (id) => id === 'all' || id === 'custom' || SCENES.some((s) => s.id === id);
+  const ids = list.length && list.every(valid) ? (list.includes('all') ? ['all'] : [...new Set(list)]) : [];
+  const ok = ids.length > 0;
   const d = Number(q.get('dur')), durMs = (Number.isFinite(d) && d >= 1 && d <= 300 ? d : 30) * 1000;
   const custom = { at: q.get('at') || null, lat: q.has('lat') ? Number(q.get('lat')) : null, lon: q.has('lon') ? Number(q.get('lon')) : null,
     az: q.has('az') ? Number(q.get('az')) : 180, alt: q.has('alt') ? Number(q.get('alt')) : 30, fov: q.has('fov') ? Number(q.get('fov')) : 100 };
-  return { perf: q.get('perf') === '1' || ok, bench: ok ? bench : null, durMs, custom };
+  return { perf: q.get('perf') === '1' || ok, bench: ok ? ids.join(',') : null, benchIds: ids, durMs, custom, experiment: parseExperiment(search) };
 }
-
 // Escenas. `fromLoad`: se mide desde que carga la página (portada). Las demás se ejecutan ya dentro del cielo.
 export const SCENES = [
   { id: 'B1', name: 'Portada, globo y vuelo al cielo', fromLoad: true },
@@ -87,6 +100,13 @@ export function customScene(custom) {
     camera: { sweep: 0, az: wrap360(custom.az), alt: Math.min(90, Math.max(-90, custom.alt)), fov: Math.min(180, Math.max(1, custom.fov)) } };
 }
 
+// Experimentos solo para medir, por la dirección: ?aa=0 apaga el suavizado de bordes (se fija al crear el contexto) y ?scale=0.75 reduce
+// la resolución interna del dibujo. Sin estos parámetros no cambia nada.
+export function parseExperiment(search) {
+  const q = new URLSearchParams(search || ''), sc = Number(q.get('scale'));
+  return { aa: q.get('aa') === '0' ? false : null, scale: q.has('scale') && Number.isFinite(sc) && sc >= 0.3 && sc <= 1.5 ? sc : null };
+}
+
 export function chromeVersion(ua) { const m = /(?:Chrome|CriOS)\/(\d+(?:\.\d+){0,3})/.exec(ua || ''); return m ? m[1] : null; }
 
 export function buildReport({ env, app, runs, generated }) {
@@ -94,5 +114,5 @@ export function buildReport({ env, app, runs, generated }) {
 }
 export function summaryLine(run) {
   const s = run.summary; if (!s) return `${run.id}: sin datos`;
-  return `${run.id} · ${s.fps} fps · p95 ${s.interval.p95} ms · >33 ms: ${s.slow33} · JS ${s.jsBusyPct} %`;
+  return `${run.invalid ? '⚠ ' : ''}${run.id} · ${s.fps} fps · p95 ${s.interval.p95} ms · a 30 fps: ${s.lock30Pct} % · JS ${s.jsBusyPct} %${run.invalid ? ' · INVÁLIDA: ' + run.invalidReason : ''}`;
 }

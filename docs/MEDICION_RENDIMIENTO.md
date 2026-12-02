@@ -11,6 +11,9 @@ Se añade a la dirección de la aplicación (en la demo publicada o en `npm run 
 | `?perf=1` | Muestra el panel con fps, tiempos de fotograma, uso de JavaScript, memoria, texturas y llamadas de dibujo. Desde el panel se elige una escena y se pulsa **Medir** |
 | `?bench=B1` … `?bench=B7` | Ejecuta una escena (B1 se mide desde que carga la página) y muestra el resultado |
 | `?bench=all` | Ejecuta las siete escenas seguidas |
+| `?bench=B4,B5` | Ejecuta solo las escenas indicadas, separadas por coma |
+| `&aa=0` | **Experimento:** apaga el suavizado de bordes (se fija al crear el contexto WebGL, por eso va en la dirección) |
+| `&scale=0.75` | **Experimento:** multiplica la resolución interna del dibujo WebGL (0,3–1,5) |
 | `&dur=10` | Segundos de medición por escena (1–300, por defecto 30) |
 | `?bench=custom&at=<ISO UTC>&lat=&lon=&az=&alt=&fov=` | Escena a medida: instante, lugar y cámara fijos |
 
@@ -62,4 +65,23 @@ Cada escena espera a llegar al cielo, aplica su instante, lugar y cámara, calie
 
 ## Pruebas
 
-`npm test` ejecuta `test/perf.test.mjs` (estadísticas, parámetros, escenas, cámara determinista, selección de planeta) y `test/perf-hook.test.mjs` (el enganche en `main.mjs` y que el panel solo use lo que `window.__sky` expone).
+`npm test` ejecuta `test/perf.test.mjs` (estadísticas, distribución de fotogramas, parámetros y experimentos, escenas, cámara determinista, selección de planeta) y `test/perf-hook.test.mjs` (el enganche en `main.mjs` y que el panel solo use lo que `window.__sky` expone).
+
+## Entrega M0.1: validez, atribución y experimentos
+
+- **Pestaña oculta o hueco sin dibujar.** El navegador pausa el dibujo de una pestaña en segundo plano. Si ocurre durante una medición, la escena queda con `invalid: true` y `invalidReason`, y el panel la marca con ⚠. Durante el banco se pide mantener la pantalla encendida (API de bloqueo de suspensión; solo funciona en conexión segura, no en una dirección `http://` de la red local).
+- **Distribución de fotogramas.** `summary.buckets` da el % de fotogramas por tramo de intervalo: ≤ 17,5 ms (60 fps), ≤ 20, ≤ 25, ≤ 34 (bloqueado a 30 fps), ≤ 50 y más de 50. `summary.lock30Pct` es el % de fotogramas entre 30 y 37 ms: la pantalla pierde un refresco en cada uno. Es una lectura más fiable de la fluidez que el promedio de fps.
+- **Qué bloquea el hilo.** `longFrames` lista los fotogramas largos con los scripts que los causaron (API *Long Animation Frames*, Chrome ≥ 123): duración, bloqueo, y por script la función, el archivo y la posición. En la versión publicada el código está minificado y las funciones no tienen nombre legible; para ver nombres reales hay que correr el banco contra el servidor de desarrollo (ver abajo).
+- **Lista completa de recursos.** `env.resources.list`: cada archivo con su inicio, fin, bytes transferidos y descodificados.
+- **Experimentos A/B.** Mide una escena con y sin cambio, en el mismo teléfono, uno tras otro:
+  - base: `?bench=B4,B5`
+  - sin suavizado: `?bench=B4,B5&aa=0`
+  - menos resolución: `?bench=B4,B5&scale=0.75`
+  El informe guarda el experimento aplicado en `app.experiment`. Sin estos parámetros nada cambia.
+
+### Atribución con nombres reales de función (servidor de desarrollo)
+
+1. En el PC: `npm run dev -- --host`. Vite muestra una dirección *Network*, por ejemplo `http://192.168.1.20:5173/`.
+2. El teléfono debe estar en la misma red Wi‑Fi. Si no abre, permitir Node.js en el cortafuegos de Windows para redes privadas.
+3. En el teléfono, abrir esa dirección con `?bench=B1,B6`.
+4. Los tiempos absolutos del servidor de desarrollo no son comparables con la versión publicada (el código no está minificado ni optimizado), pero **qué función bloquea y cuánto pesa en relación con el resto** sí se lee bien.

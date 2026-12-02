@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { percentile, summarize, parseParams, SCENES, sceneById, cameraAt, trailModeAt, pickMoonPlanet, customScene, chromeVersion, buildReport, summaryLine, MOON_PLANETS, SCHEMA } from '../src/perf.mjs';
+import { percentile, summarize, parseParams, parseExperiment, bucketPct, BUCKET_EDGES, SCENES, sceneById, cameraAt, trailModeAt, pickMoonPlanet, customScene, chromeVersion, buildReport, summaryLine, MOON_PLANETS, SCHEMA } from '../src/perf.mjs';
 
 test('percentile: interpola y soporta listas vacías o de un elemento', () => {
   assert.equal(percentile([], 0.5), 0); assert.equal(percentile([7], 0.95), 7);
@@ -59,4 +59,24 @@ test('chromeVersion y report', () => {
   assert.equal(chromeVersion('Mozilla/5.0 (Linux; Android 9) AppleWebKit/537.36 Chrome/138.0.7204.179 Mobile Safari/537.36'), '138.0.7204.179'); assert.equal(chromeVersion('x'), null);
   const r = buildReport({ env: { a: 1 }, app: { v: '1' }, runs: [], generated: 'T' }); assert.deepEqual([r.schema, r.generated], [SCHEMA, 'T']);
   assert.match(summaryLine({ id: 'B2', summary: summarize([16, 17], [2, 2]) }), /^B2 · /); assert.equal(summaryLine({ id: 'B9' }), 'B9: sin datos');
+});
+
+test('parseParams: lista de escenas, duplicados, all y entradas inválidas', () => {
+  const l = parseParams('?bench=B4,B5,B4'); assert.deepEqual(l.benchIds, ['B4', 'B5']); assert.equal(l.bench, 'B4,B5'); assert.equal(l.perf, true);
+  assert.deepEqual(parseParams('?bench=B2,all').benchIds, ['all']); assert.deepEqual(parseParams('?bench=B2,XX').benchIds, []); assert.equal(parseParams('?bench=B2,XX').perf, false);
+  assert.deepEqual(parseParams('?bench=B3').benchIds, ['B3']); assert.deepEqual(parseParams('').benchIds, []);
+});
+test('experimentos por la dirección: sin parámetros no cambian nada; valores fuera de rango se ignoran', () => {
+  assert.deepEqual(parseExperiment(''), { aa: null, scale: null });
+  assert.deepEqual(parseExperiment('?aa=0&scale=0.75'), { aa: false, scale: 0.75 });
+  assert.equal(parseExperiment('?aa=1').aa, null); assert.equal(parseExperiment('?scale=abc').scale, null); assert.equal(parseExperiment('?scale=0.1').scale, null); assert.equal(parseExperiment('?scale=3').scale, null);
+  assert.deepEqual(parseParams('?perf=1&aa=0').experiment, { aa: false, scale: null });
+});
+test('tramos del intervalo: porcentajes por fotograma y bloqueo a 30 fps', () => {
+  assert.equal(BUCKET_EDGES.length, 5);
+  assert.deepEqual(bucketPct([16.7, 16.7, 16.7, 16.7, 33.3, 33.3, 45, 60, 100, 200]), [40, 0, 0, 20, 10, 30]);
+  assert.deepEqual(bucketPct([]), [0, 0, 0, 0, 0, 0]);
+  const s = summarize([...Array(50).fill(16.7), ...Array(50).fill(33.3)], []);
+  assert.equal(s.lock30Pct, 50); assert.equal(s.slow33, 0); assert.equal(s.buckets[0], 50); assert.equal(s.buckets[3], 50);
+  assert.equal(summarize([16.7, 16.7], []).lock30Pct, 0);
 });

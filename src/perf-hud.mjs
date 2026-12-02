@@ -1,7 +1,7 @@
 // Panel de rendimiento (?perf=1) y ejecutor del banco de pruebas (?bench=...). Solo mide: no cambia nada del producto salvo
 // durante un banco, que fija instante, lugar y cámara y luego los restaura. Sin parámetros en la dirección, createPerf devuelve null
 // y el costo en el bucle de dibujo es una comprobación de null.
-import { parseParams, SCENES, sceneById, summarize, cameraAt, trailModeAt, pickMoonPlanet, customScene, chromeVersion, buildReport, summaryLine } from './perf.mjs';
+import { parseParams, parseExperiment, SCENES, sceneById, summarize, cameraAt, trailModeAt, pickMoonPlanet, customScene, chromeVersion, buildReport, summaryLine } from './perf.mjs';
 
 const WARM_MS = 2000, B1_SKIP_AT = 4000, B1_TAIL = 3000, SKY_READY_FLOW = 1800, TO_SKY_TIMEOUT = 60000;
 
@@ -12,11 +12,20 @@ export function createPerf({ renderer, sky, version = '' } = {}) {
   // ── Estado de medición ──
   let beginAt = 0, prevT = null, hudAt = 0, batt = null;
   const ring = { iv: [], cpu: [] };                       // últimos 120 fotogramas, para el panel
-  const rec = { on: false, iv: [], cpu: [], long: [], heap0: 0, heapMax: 0, batt0: null, tStart: 0 };
+  const rec = { on: false, iv: [], cpu: [], long: [], heap0: 0, heapMax: 0, batt0: null, tStart: 0, tAbs0: 0, hiddenMs: 0 };
+  const loaf = [];                                      // fotogramas largos (≥ 50 ms) con los scripts que los causaron (Long Animation Frames, Chrome ≥ 123)
+  let hiddenAt = null, wake = null;
   const queue = [], results = []; let cur = null, saved = null, finished = false;
   const tLoad0 = performance.now();
 
   try { if ('PerformanceObserver' in window) new PerformanceObserver((l) => { if (rec.on) for (const e of l.getEntries()) rec.long.push(e.duration); }).observe({ entryTypes: ['longtask'] }); } catch { /* sin longtask */ }
+  try { if ('PerformanceObserver' in window && PerformanceObserver.supportedEntryTypes.includes('long-animation-frame')) new PerformanceObserver((l) => { for (const e of l.getEntries()) loaf.push(e); if (loaf.length > 400) loaf.shift(); }).observe({ type: 'long-animation-frame', buffered: true }); } catch { /* sin LoAF */ }
+  const lockScreen = async () => { try { if (navigator.wakeLock && !wake) { wake = await navigator.wakeLock.request('screen'); wake.addEventListener('release', () => { wake = null; }); } } catch { wake = null; } };
+  const unlockScreen = () => { try { wake && wake.release(); } catch { /* ya liberado */ } wake = null; };
+  document.addEventListener('visibilitychange', () => {   // una pestaña oculta pausa el dibujo: la escena que la sufra se marca como inválida
+    if (document.hidden) hiddenAt = performance.now();
+    else { if (hiddenAt != null && rec.on) rec.hiddenMs += performance.now() - hiddenAt; hiddenAt = null; if (cur || queue.length) lockScreen(); }
+  });
   try { navigator.getBattery && navigator.getBattery().then((b) => { batt = b; }); } catch { /* sin batería */ }
 
   const heapMB = () => (performance.memory ? performance.memory.usedJSHeapSize / 1048576 : null);
@@ -36,19 +45,24 @@ export function createPerf({ renderer, sky, version = '' } = {}) {
         maxTextureSize: renderer.capabilities.maxTextureSize, maxAnisotropy: renderer.capabilities.getMaxAnisotropy(), precision: renderer.capabilities.precision, antialias: !!at.antialias, samples: gl.getParameter(gl.SAMPLES),
         floatRenderTarget: !!gl.getExtension('EXT_color_buffer_float'), floatLinear: !!gl.getExtension('OES_texture_float_linear') },
       timing: { domContentLoadedMs: nav ? Math.round(nav.domContentLoadedEventEnd) : null, loadMs: nav ? Math.round(nav.loadEventEnd) : null, firstContentfulPaintMs: fcp ? Math.round(fcp.startTime) : null },
-      resources: { count: res.length, transferBytes: res.reduce((s, e) => s + (e.transferSize || 0), 0), byType: by, largest: big },
+      resources: { list: res.map((e) => ({ name: e.name.replace(location.origin, ''), type: e.initiatorType, start: Math.round(e.startTime), end: Math.round(e.responseEnd), transfer: e.transferSize || 0, decoded: e.decodedBodySize || 0 })).sort((a, b) => a.start - b.start), count: res.length, transferBytes: res.reduce((s, e) => s + (e.transferSize || 0), 0), byType: by, largest: big },
       prefersReducedMotion: matchMedia('(prefers-reduced-motion: reduce)').matches, saveData: !!(navigator.connection && navigator.connection.saveData), connection: navigator.connection ? navigator.connection.effectiveType || null : null,
     };
   }
-  const appState = () => ({ version, mode: sky.mode, lang: document.documentElement.lang || null, ui: { ...sky.ui }, observer: { lat: sky.obs.lat, lon: sky.obs.lon }, projectionMode: sky.view.mode, url: location.search });
+  const appState = () => ({ version, mode: sky.mode, lang: document.documentElement.lang || null, experiment: parseExperiment(location.search), ui: { ...sky.ui }, observer: { lat: sky.obs.lat, lon: sky.obs.lon }, projectionMode: sky.view.mode, url: location.search });
   const gpuNow = () => ({ textures: renderer.info.memory.textures, geometries: renderer.info.memory.geometries, drawCalls: renderer.info.render.calls, triangles: renderer.info.render.triangles, points: renderer.info.render.points });
 
   // ── Registro ──
-  function startRec() { rec.on = true; rec.iv = []; rec.cpu = []; rec.long = []; rec.heap0 = heapMB(); rec.heapMax = rec.heap0 || 0; rec.batt0 = batt ? { level: batt.level, charging: batt.charging } : null; rec.tStart = performance.now(); }
+  const loafSimple = (e) => ({ t: Math.round(e.startTime), dur: Math.round(e.duration), blocking: Math.round(e.blockingDuration || 0), renderStartMs: e.renderStart ? Math.round(e.renderStart - e.startTime) : null,
+    scripts: (e.scripts || []).slice().sort((a, b) => b.duration - a.duration).slice(0, 3).map((x) => ({ invoker: x.invoker || '', type: x.invokerType || '', src: (x.sourceURL || '').replace(location.origin, ''), fn: x.sourceFunctionName || '', pos: x.sourceCharPosition ?? null, dur: Math.round(x.duration), forcedLayoutMs: Math.round(x.forcedStyleAndLayoutDuration || 0) })) });
+  function startRec(fromBoot = false) { rec.on = true; rec.tAbs0 = fromBoot ? 0 : performance.now(); rec.hiddenMs = 0; rec.iv = []; rec.cpu = []; rec.long = []; rec.heap0 = heapMB(); rec.heapMax = rec.heap0 || 0; rec.batt0 = batt ? { level: batt.level, charging: batt.charging } : null; rec.tStart = performance.now(); }
   function stopRec() { rec.on = false; }
   function pushRun(sceneId, name, extra = {}) {
-    const s = summarize(rec.iv, rec.cpu);
-    results.push({ id: sceneId, name, summary: s, longTasks: { count: rec.long.length, totalMs: Math.round(rec.long.reduce((a, b) => a + b, 0)) }, heapMB: { start: r1(rec.heap0), end: r1(heapMB()), max: r1(rec.heapMax) },
+    const s = summarize(rec.iv, rec.cpu), t1 = performance.now(), maxIv = rec.iv.length ? Math.max(...rec.iv) : 0;
+    const frames = loaf.filter((e) => e.startTime >= rec.tAbs0 && e.startTime <= t1).sort((a, b) => b.duration - a.duration);
+    const reason = rec.hiddenMs > 0 ? `pestaña oculta ${Math.round(rec.hiddenMs / 1000)} s` : maxIv > 3000 ? `hueco de ${Math.round(maxIv / 1000)} s sin dibujar (¿segundo plano?)` : null;
+    results.push({ id: sceneId, name, summary: s, invalid: !!reason, invalidReason: reason, hiddenMs: Math.round(rec.hiddenMs),
+      longFrames: { count: frames.length, totalBlockingMs: Math.round(frames.reduce((a, e) => a + (e.blockingDuration || 0), 0)), worst: frames.slice(0, 20).map(loafSimple) }, longTasks: { count: rec.long.length, totalMs: Math.round(rec.long.reduce((a, b) => a + b, 0)) }, heapMB: { start: r1(rec.heap0), end: r1(heapMB()), max: r1(rec.heapMax) },
       battery: rec.batt0 && batt ? { start: rec.batt0, end: { level: batt.level, charging: batt.charging } } : null, gpu: gpuNow(), sinceLoadMs: Math.round(performance.now() - tLoad0), ...extra });
   }
 
@@ -58,10 +72,10 @@ export function createPerf({ renderer, sky, version = '' } = {}) {
     if (!id) return endAll();
     const scene = id === 'custom' ? customScene(P.custom) : sceneById(id);
     cur = { scene, stage: scene.fromLoad ? 'b1' : 'toSky', t0: null, skipped: false, goSky: false, events: [], lastMode: null, stageT: null, notes: {} };
-    if (scene.fromLoad) startRec();
+    if (scene.fromLoad) startRec(true);
   }
   function endAll() {
-    cur = null; finished = true; restore();
+    cur = null; finished = true; restore(); unlockScreen();
     const report = buildReport({ env: env(), app: appState(), runs: results }); window.__perfReport = report; hud.setReport(report);
   }
   function restore() {
@@ -117,7 +131,7 @@ export function createPerf({ renderer, sky, version = '' } = {}) {
   }
   const safe = (f) => { try { const v = f(); return v === undefined ? null : JSON.parse(JSON.stringify(v)); } catch { return null; } };
 
-  function startBench(ids) { results.length = 0; finished = false; queue.length = 0; queue.push(...ids); nextScene(); }
+  function startBench(ids) { results.length = 0; finished = false; queue.length = 0; queue.push(...ids); lockScreen(); nextScene(); }
 
   // ── Panel ──
   const hud = buildHud({
@@ -142,7 +156,7 @@ export function createPerf({ renderer, sky, version = '' } = {}) {
   const status = () => (cur ? `${cur.scene.id} ${cur.stage}${cur.stage === 'rec' && prevT != null ? ` ${Math.round((prevT - cur.stageT) / 1000)}/${Math.round(P.durMs / 1000)} s` : ''}` : finished ? 'banco terminado' : '');
   addEventListener('pagehide', restore);                               // si se cierra la página a mitad de un banco, el lugar del observador vuelve a su valor
   window.__perf = api;
-  if (P.bench) startBench(P.bench === 'all' ? SCENES.map((s) => s.id) : [P.bench]);
+  if (P.benchIds.length) startBench(P.benchIds[0] === 'all' ? SCENES.map((x) => x.id) : P.benchIds);   // ?bench=B4,B5 ejecuta varias escenas seguidas
   return api;
 }
 

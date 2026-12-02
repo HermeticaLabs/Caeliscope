@@ -10,6 +10,7 @@ import { buildExport, toText, fileName, ROUNDING_MOON } from './snapshot-json.mj
 import { TEXT_STEPS, nextTextStep, clampOpacity, parsePrefs } from './ui-prefs.mjs';
 import { aboutHtml, ABOUT, ABOUT_VERSION } from './about.mjs';
 import { createPerf } from './perf-hud.mjs';
+import { parseExperiment } from './perf.mjs';
 import { t as T, getLang, setLang, onLang, initLang, applyStatic, locale, bodyName, conName, starName } from './i18n.mjs';
 import { azimuthalGrid, equatorialGrid, eclipticLine, meridianLine } from './grids.mjs';
 import { MIN_FOV, maxFov, viewBasis, focalPx, projectDir, unprojectPx } from './projection.mjs';
@@ -75,8 +76,9 @@ function screenTangents(d, p) {                                       // ejes "d
 }
 
 // ── Escena ─────────────────────────────────────────────────────────────────────────────────────────
-const renderer = new THREE.WebGLRenderer({ canvas: $('c'), antialias: true });
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+const XP = parseExperiment(location.search);                // solo para medir: ?aa=0 apaga el suavizado y ?scale=0.75 reduce la resolución interna; sin parámetros no cambia nada
+const renderer = new THREE.WebGLRenderer({ canvas: $('c'), antialias: XP.aa !== false });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2) * (XP.scale ?? 1));
 const scene = new THREE.Scene();
 const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);      // solo para cumplir con Three.js: todo se proyecta en los sombreadores
 const QUAD = new THREE.PlaneGeometry(2, 2);
